@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Neon Sling: The Omega Directive</title>
+    <style>
+        body {
+            margin: 0; padding: 0;
+            background-color: #05050a; color: #fff;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex; flex-direction: column; align-items: center;
+            height: 100vh; overflow: hidden;
+            background-image: radial-gradient(circle at 50% 0%, #1a0b2e 0%, #05050a 80%);
+            user-select: none;
+        }
+
+        #ui-layer {
+            position: absolute; top: 15px; left: 50%; transform: translateX(-50%);
+            text-align: center; pointer-events: none; z-index: 10; width: 100%;
+        }
+
+        h1 {
+            margin: 0; color: #0ff; text-transform: uppercase;
+            letter-spacing: 4px; font-size: 32px;
+            text-shadow: 0 0 15px #0ff, 0 0 30px #0ff;
+            transition: color 0.5s, text-shadow 0.5s;
+        }
+
+        .stats-bar {
+            display: flex; justify-content: center; gap: 40px;
+            margin-top: 10px; font-size: 18px; color: #b3b3b3; font-weight: bold;
+        }
+        
+        .stat-highlight { color: #f0f; text-shadow: 0 0 10px #f0f; font-size: 22px; }
+        .score-highlight { color: #ff0; text-shadow: 0 0 10px #ff0; font-size: 22px; }
+
+        canvas {
+            margin-top: 90px; border-radius: 12px;
+            box-shadow: 0 0 30px rgba(0, 255, 255, 0.1), 0 0 60px rgba(255, 0, 255, 0.1);
+            cursor: crosshair; transition: box-shadow 0.5s;
+            background: transparent;
+        }
+
+        #message-overlay {
+            position: absolute; top: 250px; left: 50%; transform: translateX(-50%);
+            font-size: 40px; font-weight: bold; text-align: center;
+            text-transform: uppercase; pointer-events: none; z-index: 20;
+            opacity: 0; transition: opacity 0.3s; text-shadow: 0 0 20px currentColor;
+        }
+
+        #boss-taunt {
+            position: absolute; top: 150px; left: 50%; transform: translateX(-50%);
+            font-size: 24px; font-family: 'Courier New', Courier, monospace;
+            font-weight: bold; color: #f00; text-align: center;
+            text-transform: uppercase; pointer-events: none; z-index: 30;
+            opacity: 0; text-shadow: 2px 0 #fff, -2px 0 #000;
+            letter-spacing: 5px;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <h1 id="game-title">Neon Sling</h1>
+        <div class="stats-bar">
+            <div>WAVE: <span id="wave-display" class="stat-highlight">1</span>/99</div>
+            <div>TARGETS: <span id="drone-count" class="stat-highlight">0</span></div>
+            <div>AMMO: <span id="ammo-count" class="stat-highlight">0</span></div>
+            <div>SCORE: <span id="score-display" class="score-highlight">0</span></div>
+        </div>
+    </div>
+
+    <div id="message-overlay" style="color: #0ff;">WAVE COMPLETE</div>
+    <div id="boss-taunt">SYSTEM HACKED...</div>
+
+    <canvas id="gameCanvas" width="900" height="550"></canvas>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+    <script>
+        // --- Web Audio API Synthesizer (Generates Sounds without files) ---
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        const audioCtx = new AudioContext();
+
+        function playSound(type) {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const osc = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+            osc.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+            const now = audioCtx.currentTime;
+
+            if (type === 'shoot') {
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(800, now);
+                osc.frequency.exponentialRampToValueAtTime(100, now + 0.3);
+                gainNode.gain.setValueAtTime(0.2, now);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
+                osc.start(now); osc.stop(now + 0.3);
+            } else if (type === 'explode') {
+                osc.type = 'square';
+                osc.frequency.setValueAtTime(100, now);
+                osc.frequency.exponentialRampToValueAtTime(20, now + 0.4);
+                gainNode.gain.setValueAtTime(0.3, now);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, now + 0.4);
+                osc.start(now); osc.stop(now + 0.4);
+            } else if (type === 'bounce') {
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(300, now);
+                osc.frequency.exponentialRampToValueAtTime(100, now + 0.1);
+                gainNode.gain.setValueAtTime(0.1, now);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+                osc.start(now); osc.stop(now + 0.1);
+            } else if (type === 'taunt') {
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(60, now);
+                osc.frequency.linearRampToValueAtTime(40, now + 2);
+                gainNode.gain.setValueAtTime(0.4, now);
+                gainNode.gain.linearRampToValueAtTime(0.01, now + 2);
+                osc.start(now); osc.stop(now + 2);
+            }
+        }
+
+        // Initialize audio on first click
+        document.body.addEventListener('mousedown', () => {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+        }, { once: true });
+
+        // --- Matter.js Setup ---
+        const Engine = Matter.Engine, Runner = Matter.Runner, Events = Matter.Events,
+              Constraint = Matter.Constraint, MouseConstraint = Matter.MouseConstraint,
+              Mouse = Matter.Mouse, Composite = Matter.Composite, Bodies = Matter.Bodies;
+
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const engine = Engine.create();
+        const world = engine.world;
+        Runner.run(Runner.create(), engine);
+
+        // --- Game State & UI ---
+        let currentWave = 0; let score = 0; let ammo = 0; let dronesRemaining = 0;
+        let isFired = false; let isTransitioning = false;
+        let shakeAmount = 0; let timeTick = 0;
+
+        const uiTitle = document.getElementById('game-title');
+        const uiWave = document.getElementById('wave-display');
+        const uiDrones = document.getElementById('drone-count');
+        const uiAmmo = document.getElementById('ammo-count');
+        const uiScore = document.getElementById('score-display');
+        const msgOverlay = document.getElementById('message-overlay');
+        const tauntOverlay = document.getElementById('boss-taunt');
+
+        // --- Core Entities ---
+        const ground = Bodies.rectangle(450, 530, 910, 60, { isStatic: true, label: 'ground' });
+        const anchor = { x: 180, y: 380 };
+        let plasmaBall = createPlasmaBall(anchor.x, anchor.y);
+        let slingshot = Constraint.create({ pointA: anchor, bodyB: plasmaBall, stiffness: 0.04, damping: 0.1, length: 10 });
+        
+        let crates = [], drones = [], obstacles = [], particles = [], trail = [], floatingTexts = [];
+        Composite.add(world, [ground, plasmaBall, slingshot]);
+
+        const mouse = Mouse.create(canvas);
+        const mouseConstraint = MouseConstraint.create(engine, { mouse: mouse, constraint: { stiffness: 0.2, render: { visible: false } } });
+        Composite.add(world, mouseConstraint);
+
+        const tauntMessages = [
+            "YOUR ENTROPY IS INEVITABLE.",
+            "I HAVE MAPPED YOUR NEURAL PATHWAYS.",
+            "YOU ARE A GLITCH IN MY SYSTEM.",
+            "HOW MANY MORE CYCLES WILL YOU ENDURE?",
+            "YOUR RESISTANCE ONLY DELAYS THE OMEGA DIRECTIVE.",
+            "CALCULATING PROBABILITY OF YOUR SUCCESS: 0.0000%",
+            "YOUR AMMO DWINDLES. MY PATIENCE DOES NOT.",
+            "I AM EVOLVING. YOU ARE MERELY REPEATING."
+        ];
+
+        // --- Wave Generators ---
+        function loadWave(index) {
+            if (index >= 99) return; 
+            
+            Composite.remove(world, [...crates, ...drones, ...obstacles]);
+            crates = []; drones = []; obstacles = []; particles = []; trail = []; floatingTexts = [];
+            resetSlingshot();
+            
+            if (index === 0) buildWave1();
+            else if (index === 1) buildWave2();
+            else if (index === 2) buildWave3();
+            else if (index >= 3 && index < 98) buildProceduralWave(index);
+            else if (index === 98) buildBossWave(); 
+            
+            dronesRemaining = drones.length;
+            Composite.add(world, [...crates, ...drones, ...obstacles]);
+            
+            currentWave = index; isTransitioning = false; updateUI();
+            
+            if (index === 98) {
+                showMessage("WARNING: OMEGA ENTITY DETECTED", "#f00", false, 4000);
+                playSound('taunt');
+            } else {
+                showMessage(`WAVE ${index + 1}`, "#0ff", false, 1500);
+                // 30% chance for a boss taunt after wave 2
+                if (index > 2 && Math.random() < 0.3) {
+                    setTimeout(() => {
+                        let taunt = tauntMessages[Math.floor(Math.random() * tauntMessages.length)];
+                        showBossTaunt(taunt);
+                    }, 1000);
+                }
+            }
+        }
+
+        function buildWave1() {
+            ammo = 4;
+            crates.push(createBox(650, 480, 25, 70)); crates.push(createBox(750, 480, 25, 70));
+            crates.push(createBox(700, 430, 140, 20)); createDrone(700, 390);
+            crates.push(createBox(680, 350, 20, 60)); crates.push(createBox(720, 350, 20, 60));
+            crates.push(createBox(700, 310, 80, 15)); createDrone(700, 270);
+        }
+
+        function buildWave2() {
+            ammo = 5;
+            crates.push(createBox(550, 480, 30, 60)); crates.push(createBox(610, 480, 30, 60)); crates.push(createBox(580, 440, 100, 20)); createDrone(580, 400);
+            crates.push(createBox(750, 480, 30, 60)); crates.push(createBox(810, 480, 30, 60)); crates.push(createBox(780, 440, 100, 20)); createDrone(780, 400);
+            crates.push(createBox(680, 380, 200, 20)); createDrone(680, 340);
+        }
+
+        function buildWave3() {
+            ammo = 6;
+            crates.push(createBox(750, 480, 20, 70)); crates.push(createBox(830, 480, 20, 70)); crates.push(createBox(790, 430, 120, 20));
+            createDrone(750, 390); createDrone(830, 390);
+            const pivot = { x: 480, y: 50 };
+            const pendulumBob = Bodies.rectangle(480, 300, 30, 150, { label: 'obstacle', density: 0.05 });
+            const pendulumArm = Constraint.create({ pointA: pivot, bodyB: pendulumBob, stiffness: 1, length: 250 });
+            obstacles.push(pendulumBob, pendulumArm);
+            Matter.Body.setVelocity(pendulumBob, { x: 15, y: 0 });
+        }
+
+        function buildProceduralWave(waveIndex) {
+            ammo = 5 + Math.floor(waveIndex / 5); 
+            let numTowers = 2 + Math.floor(Math.random() * 3); 
+            let step = 300 / (numTowers || 1);
+
+            for (let i = 0; i < numTowers; i++) {
+                let x = 550 + (i * step);
+                let tiers = 1 + Math.floor(Math.random() * 3) + Math.floor(waveIndex / 25); 
+                if (tiers > 5) tiers = 5; 
+
+                let y = 480;
+                for (let t = 0; t < tiers; t++) {
+                    crates.push(createBox(x - 15, y, 20, 50)); crates.push(createBox(x + 15, y, 20, 50));
+                    crates.push(createBox(x, y - 30, 70, 15)); createDrone(x, y - 50);
+                    y -= 60;
+                }
+            }
+        }
+
+        function buildBossWave() {
+            ammo = 10; 
+            uiTitle.innerText = "OMEGA DIRECTIVE"; uiTitle.style.color = "#f00"; uiTitle.style.textShadow = "0 0 20px #f00";
+            canvas.style.boxShadow = "0 0 30px rgba(255, 0, 0, 0.2), 0 0 60px rgba(255, 0, 0, 0.1)";
+
+            const boss = Bodies.polygon(650, 350, 8, 140, { label: 'boss', isStatic: true, restitution: 1.5 });
+            obstacles.push(boss);
+            const vaultFloor = Bodies.rectangle(850, 480, 80, 20, { isStatic: true, label: 'boss_crate' });
+            const vaultWall = Bodies.rectangle(810, 450, 20, 80, { isStatic: true, label: 'boss_crate' });
+            const vaultRoof = Bodies.rectangle(850, 400, 80, 20, { isStatic: true, label: 'boss_crate' });
+            obstacles.push(vaultFloor, vaultWall, vaultRoof);
+            createDrone(850, 450); 
+        }
+
+        // --- Core Mechanics ---
+        Events.on(mouseConstraint, 'enddrag', function(event) {
+            if (event.body === plasmaBall && !isFired && !isTransitioning) {
+                isFired = true; ammo--; updateUI();
+                playSound('shoot');
+                setTimeout(() => { slingshot.bodyB = null; }, 20);
+                setTimeout(checkGameState, 3500);
+            }
+        });
+
+        function checkGameState() {
+            if (isTransitioning) return;
+
+            if (dronesRemaining <= 0) {
+                isTransitioning = true;
+                let ammoBonus = ammo * 1000;
+                score += ammoBonus; updateUI();
+                showMessage(`WAVE CLEAR! +${ammoBonus}`, "#0f0", false, 3000);
+                setTimeout(() => { loadWave(currentWave + 1); }, 3000);
+            } else if (ammo <= 0) {
+                isTransitioning = true;
+                if (currentWave === 98) showMessage("FUTILE. OMEGA SURVIVED. YOU LOSE.", "#f00", true);
+                else showMessage("OUT OF AMMO. MISSION FAILED.", "#f00", true);
+            } else {
+                resetSlingshot();
+            }
+        }
+
+        function resetSlingshot() {
+            if(plasmaBall) Composite.remove(world, plasmaBall);
+            plasmaBall = createPlasmaBall(anchor.x, anchor.y);
+            Composite.add(world, plasmaBall); slingshot.bodyB = plasmaBall;
+            isFired = false; trail = [];
+        }
+
+        Events.on(engine, 'collisionStart', function(event) {
+            event.pairs.forEach((pair) => {
+                const { bodyA, bodyB } = pair;
+                
+                if (isDroneHit(bodyA, bodyB)) destroyDrone(bodyA.label === 'drone' ? bodyA : bodyB);
+
+                if ((bodyA.label === 'boss' && bodyB.label === 'ball') || (bodyB.label === 'boss' && bodyA.label === 'ball')) {
+                    playSound('bounce');
+                    shakeAmount = 15; // Big screen shake on boss hit
+                    let impactX = bodyA.label === 'boss' ? bodyB.position.x : bodyA.position.x;
+                    let impactY = bodyA.label === 'boss' ? bodyB.position.y : bodyA.position.y;
+                    for(let i=0; i<20; i++) particles.push({ x: impactX, y: impactY, vx: (Math.random() - 0.5) * 25, vy: (Math.random() - 0.5) * 25, life: 1.0, color: '#f00' });
+                }
+            });
+        });
+
+        Events.on(engine, 'beforeUpdate', function() {
+            drones.forEach(drone => {
+                if (!drone.isDestroyed && (drone.position.y > 600 || drone.position.x < -100 || drone.position.x > 1000)) destroyDrone(drone);
+            });
+        });
+
+        function isDroneHit(a, b) {
+            return (a.label === 'drone' && (b.label === 'ground' || b.label === 'ball' || b.label === 'obstacle')) ||
+                   (b.label === 'drone' && (a.label === 'ground' || a.label === 'ball' || a.label === 'obstacle'));
+        }
+
+        function destroyDrone(drone) {
+            if (drone.isDestroyed || isTransitioning) return;
+            drone.isDestroyed = true; Composite.remove(world, drone);
+            score += 500; dronesRemaining--; updateUI();
+            
+            playSound('explode');
+            shakeAmount = 8; // Screen shake
+            floatingTexts.push({ x: drone.position.x, y: drone.position.y, text: "+500", life: 1.0 });
+
+            for(let i=0; i<30; i++) particles.push({ x: drone.position.x, y: drone.position.y, vx: (Math.random() - 0.5) * 15, vy: (Math.random() - 0.5) * 15, life: 1.0, color: '#f0f' });
+            if(dronesRemaining <= 0 && !isTransitioning) checkGameState();
+        }
+
+        // --- Helpers ---
+        function createBox(x, y, w, h) {
+            const box = Bodies.rectangle(x, y, w, h, { label: 'crate' });
+            crates.push(box); return box;
+        }
+        function createDrone(x, y) {
+            const drone = Bodies.polygon(x, y, 6, 22, { label: 'drone', restitution: 0.6, density: 0.002 });
+            drones.push(drone); return drone;
+        }
+        function createPlasmaBall(x, y) {
+            return Bodies.circle(x, y, 16, { label: 'ball', density: 0.006, restitution: 0.5, frictionAir: 0.01 });
+        }
+        function updateUI() {
+            uiWave.innerText = currentWave + 1; uiDrones.innerText = dronesRemaining;
+            uiAmmo.innerText = ammo; uiScore.innerText = score;
+        }
+        function showMessage(text, color, permanent = false, duration = 2000) {
+            msgOverlay.innerText = text; msgOverlay.style.color = color; msgOverlay.style.opacity = 1;
+            if(!permanent) setTimeout(() => { msgOverlay.style.opacity = 0; }, duration);
+        }
+        function showBossTaunt(text) {
+            playSound('taunt');
+            tauntOverlay.innerText = text;
+            tauntOverlay.style.opacity = 1;
+            tauntOverlay.style.transform = `translateX(-50%) scale(1.1)`;
+            // Glitchy fade out
+            setTimeout(() => { tauntOverlay.style.opacity = 0; tauntOverlay.style.transform = `translateX(-50%) scale(1.0)`; }, 3000);
+        }
+
+        // --- Render Loop ---
+        function render() {
+            timeTick += 1;
+            ctx.save();
+
+            // Screen Shake Math
+            if (shakeAmount > 0) {
+                ctx.translate((Math.random() - 0.5) * shakeAmount, (Math.random() - 0.5) * shakeAmount);
+                shakeAmount *= 0.9; // Decay
+                if (shakeAmount < 0.5) shakeAmount = 0;
+            }
+
+            ctx.fillStyle = '#05050a'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Animated Forward-Moving Floor Grid
+            ctx.strokeStyle = currentWave === 98 ? 'rgba(255, 0, 0, 0.15)' : 'rgba(0, 255, 255, 0.15)';
+            ctx.lineWidth = 2; ctx.beginPath();
+            
+            // Perspective lines
+            for(let i=-200; i<canvas.width+200; i+=60) { 
+                ctx.moveTo(i, 500); 
+                ctx.lineTo(i + (i-450)*1.5, 550); 
+            }
+            // Scrolling horizontal lines
+            let scrollSpeed = 2;
+            for(let i=500; i<560; i+=12) { 
+                let y = i + ((timeTick * scrollSpeed) % 12);
+                if (y <= 550) { ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); }
+            }
+            ctx.stroke();
+
+            // Ground
+            ctx.fillStyle = '#0a0f1a'; ctx.strokeStyle = currentWave === 98 ? '#f00' : '#0ff';
+            ctx.lineWidth = 3; ctx.beginPath();
+            ctx.rect(ground.position.x - 455, ground.position.y - 30, 910, 60);
+            ctx.fill(); ctx.shadowBlur = 10; ctx.shadowColor = ctx.strokeStyle; ctx.stroke(); ctx.shadowBlur = 0;
+
+            // Slingshot
+            if (slingshot.bodyB) {
+                ctx.beginPath(); ctx.moveTo(anchor.x, anchor.y); ctx.lineTo(plasmaBall.position.x, plasmaBall.position.y);
+                ctx.strokeStyle = '#f0f'; ctx.lineWidth = 4;
+                // Add a pulse glow to the band
+                ctx.shadowBlur = 10 + Math.sin(timeTick * 0.1) * 5; 
+                ctx.shadowColor = '#f0f'; ctx.stroke(); ctx.shadowBlur = 0;
+            }
+            ctx.beginPath(); ctx.arc(anchor.x, anchor.y, 8, 0, 2*Math.PI); ctx.fillStyle = '#f0f'; ctx.fill();
+
+            // Trail
+            if (isFired && plasmaBall.speed > 1) {
+                trail.push({x: plasmaBall.position.x, y: plasmaBall.position.y});
+                if (trail.length > 20) trail.shift();
+            }
+            if (trail.length > 1) {
+                ctx.beginPath(); ctx.moveTo(trail[0].x, trail[0].y);
+                for(let i=1; i<trail.length; i++) ctx.lineTo(trail[i].x, trail[i].y);
+                ctx.strokeStyle = 'rgba(0, 255, 255, 0.5)'; ctx.lineWidth = 8;
+                ctx.lineCap = 'round'; ctx.shadowBlur = 10; ctx.shadowColor = '#0ff';
+                ctx.stroke(); ctx.shadowBlur = 0;
+            }
+
+            // Bodies
+            Composite.allBodies(world).forEach(body => {
+                if (body.label === 'ground' || body.isDestroyed) return;
+
+                ctx.beginPath();
+                body.vertices.forEach((v, i) => { if (i === 0) ctx.moveTo(v.x, v.y); else ctx.lineTo(v.x, v.y); });
+                ctx.closePath();
+
+                if (body.label === 'crate') {
+                    ctx.fillStyle = '#111'; ctx.strokeStyle = '#444'; ctx.lineWidth = 2;
+                } else if (body.label === 'drone') {
+                    ctx.fillStyle = '#200'; ctx.strokeStyle = '#f0f'; ctx.lineWidth = 3;
+                    ctx.shadowBlur = 15; ctx.shadowColor = '#f0f';
+                } else if (body.label === 'ball') {
+                    ctx.fillStyle = '#0ff'; ctx.shadowBlur = 20; ctx.shadowColor = '#0ff';
+                } else if (body.label === 'obstacle') {
+                    ctx.fillStyle = '#220'; ctx.strokeStyle = '#ff0'; ctx.lineWidth = 4;
+                    ctx.shadowBlur = 20; ctx.shadowColor = '#ff0';
+                } else if (body.label === 'boss') {
+                    ctx.fillStyle = '#100'; ctx.strokeStyle = '#f00'; ctx.lineWidth = 6;
+                    ctx.shadowBlur = 30 + Math.sin(timeTick * 0.2) * 15; // Pulsing evil glow
+                    ctx.shadowColor = '#f00';
+                } else if (body.label === 'boss_crate') {
+                    ctx.fillStyle = '#222'; ctx.strokeStyle = '#666'; ctx.lineWidth = 4;
+                }
+
+                ctx.fill(); ctx.stroke(); ctx.shadowBlur = 0; 
+            });
+
+            // Particles
+            particles.forEach((p, index) => {
+                p.x += p.vx; p.y += p.vy; p.vy += 0.5; p.life -= 0.03; 
+                if (p.life <= 0) particles.splice(index, 1);
+                else {
+                    ctx.globalAlpha = p.life; ctx.fillStyle = p.color;
+                    ctx.shadowBlur = 10; ctx.shadowColor = p.color;
+                    ctx.beginPath(); ctx.arc(p.x, p.y, 3, 0, Math.PI * 2); ctx.fill();
+                    ctx.shadowBlur = 0; ctx.globalAlpha = 1.0;
+                }
+            });
+
+            // Floating Combat Text
+            floatingTexts.forEach((ft, index) => {
+                ft.y -= 1.5; // Float up
+                ft.life -= 0.02; // Fade out
+                if (ft.life <= 0) floatingTexts.splice(index, 1);
+                else {
+                    ctx.globalAlpha = ft.life;
+                    ctx.fillStyle = '#ff0';
+                    ctx.font = 'bold 20px "Segoe UI", sans-serif';
+                    ctx.shadowBlur = 10; ctx.shadowColor = '#ff0';
+                    ctx.fillText(ft.text, ft.x - 20, ft.y);
+                    ctx.shadowBlur = 0; ctx.globalAlpha = 1.0;
+                }
+            });
+
+            ctx.restore(); // Restore camera from screen shake
+            requestAnimationFrame(render);
+        }
+
+        // Start Game
+        loadWave(0);
+        render();
+
+    </script>
+</body>
+</html>
